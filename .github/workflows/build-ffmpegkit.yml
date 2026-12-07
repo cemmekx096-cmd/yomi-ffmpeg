@@ -1,0 +1,286 @@
+name: Build FFmpegKitNext (LGPL, arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag ffmpeg-kit-next (contoh v9.0.2)"
+        required: true
+        default: "v9.0.2"
+        type: string
+      release:
+        description: "Unggah AAR ke GitHub Release repo ini"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      REPO_URL: https://github.com/arthenica/ffmpeg-kit-next.git
+      REF: ${{ inputs.ref }}
+      NDK_VERSION: 27.3.13750724
+      PROOF: /home/runner/proof
+      OUT: /home/runner/out
+      SRC: /home/runner/fkn
+      AARX: /home/runner/aar-x
+    steps:
+      - name: 1. Siapkan folder dan info runner
+        run: |
+          mkdir -p "$PROOF" "$OUT"
+          echo "REF=$REF"
+          uname -a
+          nproc
+          free -h
+          df -h / | tail -1
+          java -version 2>&1
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk"
+
+      - name: 2. Pasang paket apt yang kurang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool pkg-config gperf texinfo \
+            yasm nasm bison autopoint meson wget curl binutils unzip
+          for t in libtoolize nasm yasm gperf meson readelf strings; do
+            printf "%-12s" "$t"; command -v "$t" || echo "TIDAK ADA"
+          done
+
+      - name: 3. Siapkan komponen Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          ls -l "$SDKM"
+          yes | sudo -E "$SDKM" --licenses > /dev/null || true
+          sudo -E "$SDKM" "platforms;android-34" "build-tools;35.0.0" \
+            "cmake;3.22.1" "ndk;$NDK_VERSION"
+          echo "=== terpasang ==="
+          "$SDKM" --list_installed
+
+      - name: 4. Clone ffmpeg-kit-next
+        run: |
+          git clone --depth 1 --branch "$REF" "$REPO_URL" "$SRC"
+          cd "$SRC"
+          echo "=== commit ==="
+          git log -1 --format='%H %cd %s'
+          case "$REF" in
+            v[0-9]*) VERSION="${REF#v}" ;;
+            *) VERSION="$(git rev-parse --short HEAD)" ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION"
+
+      - name: 5. Build (hanya arm64-v8a, tanpa library eksternal)
+        run: |
+          cd "$SRC"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT"
+          ls "$ANDROID_NDK_ROOT" | head -5
+          ./android.sh \
+            --disable-arch-arm-v7a \
+            --disable-arch-arm-v7a-neon \
+            --disable-arch-x86 \
+            --disable-arch-x86-64 \
+            --enable-lib-android-zlib \
+            2>&1 | tee "$PROOF/00-build-console.log"
+
+      - name: 5b. Tampilkan akhir log kalau build gagal
+        if: failure()
+        run: |
+          cd "$SRC" || exit 0
+          echo "=== 150 baris terakhir build.log ==="
+          tail -n 150 build.log 2>/dev/null || echo "build.log tidak ada"
+          echo "=== file log lain ==="
+          find . -name config.log -o -name ffbuild.log | head -10
+          for f in $(find . -name config.log -o -name ffbuild.log | head -3); do
+            echo "=== tail $f ==="
+            tail -n 60 "$f"
+          done
+
+      - name: 6. Temukan AAR, ekstrak, salin
+        run: |
+          cd "$SRC"
+          echo "=== isi prebuilt ==="
+          find prebuilt -maxdepth 6 | head -60
+          AAR="$(find prebuilt -name '*.aar' | head -1)"
+          POM="$(find prebuilt -name '*.pom' | head -1)"
+          echo "AAR=$AAR"
+          echo "POM=$POM"
+          test -n "$AAR"
+          rm -rf "$AARX"; mkdir -p "$AARX"
+          unzip -q -o "$AAR" -d "$AARX"
+          cp "$AAR" "$OUT/ffmpeg-kit-next-${VERSION}-arm64-v8a.aar"
+          if [ -n "$POM" ]; then cp "$POM" "$OUT/ffmpeg-kit-next-${VERSION}.pom"; fi
+          echo "=== ABI di dalam AAR (harus hanya arm64-v8a) ==="
+          ls "$AARX/jni"
+          for d in "$AARX"/jni/*; do
+            [ "$(basename "$d")" = "arm64-v8a" ] || { echo "GAGAL: ABI tak terduga $d"; exit 1; }
+          done
+
+      - name: 7. Bukti lisensi (dari .so hasil build)
+        continue-on-error: true
+        run: |
+          set +e
+          F="$PROOF/01-license.txt"
+          JNI="$AARX/jni/arm64-v8a"
+          {
+            echo "=== .so di AAR ==="; ls -l "$JNI"
+            echo
+            echo "=== string lisensi dari libavutil ==="
+            for so in "$JNI"/libavutil*.so; do
+              echo "-- $so"; strings -a "$so" | grep -i -E "lgpl|gpl version|nonfree"
+            done
+            echo
+            SO1="$(ls "$JNI"/libavcodec*.so | head -1)"
+            CONF="$(strings -a "$SO1" | grep -m1 -e "--enable-cross-compile")"
+            echo "=== configure FFmpeg (satu flag per baris, dari $SO1) ==="
+            echo "$CONF" | tr ' ' '\n' | grep '^--'
+            echo
+            echo "=== cek lisensi ==="
+            if [ -z "$CONF" ]; then echo "GAGAL: string konfigurasi tidak ditemukan"; fi
+            for bad in --enable-gpl --enable-nonfree --enable-libx264 --enable-libx265 \
+                       --enable-libxvid --enable-libvidstab --enable-librubberband; do
+              if echo "$CONF" | grep -q -e "$bad"; then echo "GAGAL: ada $bad"; else echo "OK: tidak ada $bad"; fi
+            done
+            if echo "$CONF" | grep -q -e "--enable-version3"; then
+              echo "OK: --enable-version3 ada (LGPL v3 atau lebih baru)"
+            else
+              echo "CATATAN: --enable-version3 tidak ada"
+            fi
+            echo
+            echo "=== config.h di pohon sumber ==="
+            find "$SRC" -name config.h -path "*ffmpeg*" 2>/dev/null | head -3 | while read -r h; do
+              echo "-- $h"; grep -E "FFMPEG_LICENSE|FFMPEG_CONFIGURATION" "$h" | cut -c1-500
+            done
+          } > "$F" 2>&1
+          cat "$F"
+          if grep -q "^GAGAL" "$F"; then exit 1; fi
+
+      - name: 8. Bukti kemampuan (muxer, demuxer, encoder, protokol)
+        continue-on-error: true
+        run: |
+          set +e
+          F="$PROOF/02-capabilities.txt"
+          JNI="$AARX/jni/arm64-v8a"
+          CC="$(find "$SRC" -name config_components.h 2>/dev/null | head -1)"
+          check() {
+            lvl="$1"; shift
+            for n in "$@"; do
+              v="$(grep -E "^#define CONFIG_${n} " "$CC" | awk '{print $3}')"
+              if [ "$v" = "1" ]; then
+                echo "OK    CONFIG_${n}"
+              elif [ "$lvl" = "REQ" ]; then
+                echo "GAGAL CONFIG_${n} (nilai: ${v:-tidak ada})"
+              else
+                echo "INFO  CONFIG_${n} tidak aktif (nilai: ${v:-tidak ada})"
+              fi
+            done
+          }
+          {
+            echo "config_components.h: $CC"
+            test -n "$CC" || echo "GAGAL: config_components.h tidak ditemukan"
+            echo "--- muxer wajib";    check REQ MP4_MUXER MATROSKA_MUXER MPEGTS_MUXER
+            echo "--- demuxer wajib";  check REQ MPEGTS_DEMUXER HLS_DEMUXER MOV_DEMUXER MATROSKA_DEMUXER SRT_DEMUXER WEBVTT_DEMUXER ASS_DEMUXER
+            echo "--- encoder wajib";  check REQ MOVTEXT_ENCODER
+            echo "--- protokol wajib"; check REQ FILE_PROTOCOL
+            echo "--- tambahan (info)"
+            check OPT MOV_MUXER SUBRIP_ENCODER ASS_ENCODER WEBVTT_ENCODER CONCAT_PROTOCOL
+            check OPT AAC_PARSER H264_PARSER HEVC_PARSER
+            check OPT AAC_ADTSTOASC_BSF H264_MP4TOANNEXB_BSF HEVC_MP4TOANNEXB_BSF EXTRACT_EXTRADATA_BSF
+            echo "--- ffkitsaf (string di libavformat)"
+            n="$(strings -a "$JNI"/libavformat*.so | grep -c ffkitsaf)"
+            if [ "${n:-0}" -gt 0 ]; then echo "OK    ffkitsaf ($n baris string)"; else echo "GAGAL ffkitsaf tidak ditemukan di libavformat"; fi
+          } > "$F" 2>&1
+          cat "$F"
+          if grep -q "^GAGAL" "$F"; then exit 1; fi
+
+      - name: 9. Bukti 16 KB page size
+        continue-on-error: true
+        run: |
+          set +e
+          F="$PROOF/03-16kb.txt"
+          FAIL=0
+          COUNT=0
+          {
+            for so in $(find "$AARX" -name "*.so" | sort); do
+              COUNT=$((COUNT+1))
+              echo "=== $so"
+              readelf -lW "$so" | grep -E "^ *(LOAD|GNU_RELRO)"
+              for a in $(readelf -lW "$so" | awk '$1=="LOAD"{print $NF}'); do
+                if [ $((a)) -lt 16384 ]; then echo "GAGAL: LOAD align $a < 0x4000 di $so"; FAIL=1; fi
+              done
+            done
+            echo
+            echo "jumlah .so diperiksa: $COUNT"
+            if [ "$COUNT" -eq 0 ]; then echo "GAGAL: tidak ada .so"; FAIL=1; fi
+            if [ "$FAIL" = "0" ]; then echo "OK: semua LOAD segment align >= 0x4000"; fi
+          } > "$F" 2>&1
+          cat "$F"
+          if grep -q "^GAGAL" "$F"; then exit 1; fi
+
+      - name: 10. Ukuran, isi AAR, dan POM
+        run: |
+          F="$PROOF/04-size-and-contents.txt"
+          {
+            echo "=== ukuran AAR ==="
+            ls -l "$OUT"/*.aar
+            echo
+            echo "=== .so terbesar (byte) ==="
+            find "$AARX" -name "*.so" -printf '%s %p\n' | sort -nr | head -10
+            echo
+            echo "=== isi AAR (ringkas) ==="
+            unzip -l "$OUT"/*.aar | grep -E "jni/|classes|AndroidManifest|proguard|\.pom"
+            echo
+            echo "=== POM ==="
+            cat "$OUT"/*.pom 2>/dev/null || echo "tidak ada POM"
+            echo
+            echo "=== dependensi di POM ==="
+            grep -A6 "<dependency>" "$OUT"/*.pom 2>/dev/null || echo "tidak ada <dependency> di POM"
+            echo
+            echo "=== AndroidManifest AAR ==="
+            cat "$AARX/AndroidManifest.xml" 2>/dev/null
+          } > "$F" 2>&1
+          cat "$F"
+
+      - name: 11. Kumpulkan log build
+        if: always()
+        run: |
+          mkdir -p "$PROOF/logs"
+          cp "$SRC/build.log" "$PROOF/logs/build.log" 2>/dev/null || true
+          for f in $(find "$SRC" -name config.log -o -name ffbuild.log 2>/dev/null | head -20); do
+            cp "$f" "$PROOF/logs/$(echo "$f" | tr '/' '_')" 2>/dev/null || true
+          done
+          ls -l "$PROOF" "$PROOF/logs"
+
+      - name: 12. Unggah bukti
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof
+          path: /home/runner/proof
+          if-no-files-found: warn
+
+      - name: 13. Unggah AAR
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aar
+          path: /home/runner/out
+          if-no-files-found: error
+
+      - name: 14. GitHub Release (opsional)
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ffmpegkit-next-${VERSION}-arm64-v8a-r${{ github.run_number }}"
+          gh release create "$TAG" "$OUT"/* "$PROOF"/0[1-4]-*.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "FFmpegKitNext $VERSION arm64-v8a (LGPL)" \
+            --notes "AAR FFmpegKitNext $VERSION, arm64-v8a saja, tanpa library eksternal, lisensi LGPL v3. Bukti ada di file 01 sampai 04."
