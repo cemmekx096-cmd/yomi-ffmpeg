@@ -1,0 +1,113 @@
+name: Recon FFmpegKitNext
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag atau branch ffmpeg-kit-next yang diintip"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  recon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REPO_URL: https://github.com/arthenica/ffmpeg-kit-next.git
+      REF: ${{ inputs.ref }}
+    steps:
+      - name: 1. Info runner
+        run: |
+          set +e
+          echo "=== uname ==="; uname -a
+          echo "=== os-release ==="; cat /etc/os-release | head -5
+          echo "=== cpu/ram/disk ==="; nproc; free -h; df -h / | tail -2
+          echo "=== java ==="; java -version 2>&1; echo "JAVA_HOME=$JAVA_HOME"
+          echo "=== android env ==="
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "ANDROID_NDK_LATEST_HOME=$ANDROID_NDK_LATEST_HOME"
+          echo "=== NDK terpasang ==="; ls "$ANDROID_HOME/ndk" 2>&1
+          echo "=== nix? ==="; command -v nix || echo "nix belum terpasang"
+          echo "=== alat build ==="
+          for t in git make cmake ninja autoconf automake libtool pkg-config nasm yasm gcc python3 curl; do
+            printf "%-12s" "$t"; (command -v "$t" || echo "-")
+          done
+
+      - name: 2. Daftar tag ffmpeg-kit-next
+        run: |
+          set +e
+          echo "=== 40 tag terakhir (urut versi) ==="
+          git ls-remote --tags --refs "$REPO_URL" | sed 's#.*refs/tags/##' | sort -V | tail -40
+
+      - name: 3. Clone ref yang dipilih
+        run: |
+          set -e
+          echo "Clone ref: $REF"
+          git clone --depth 1 --branch "$REF" "$REPO_URL" "$HOME/fkn"
+          cd "$HOME/fkn"
+          echo "=== commit ==="; git log -1 --format='%H %cd %s'
+          echo "=== isi root ==="; ls -la
+          echo "=== folder scripts ==="; ls -la scripts | head -60
+          echo "=== folder scripts/android ==="; ls -la scripts/android | head -80
+
+      - name: 4. Help skrip build (--help asli)
+        run: |
+          set +e
+          cd "$HOME/fkn"
+          echo "=== ./scripts/start-android.sh --help ==="
+          bash ./scripts/start-android.sh --help 2>&1 | head -150
+          echo
+          echo "=== ./nix-android.sh --help ==="
+          bash ./nix-android.sh --help 2>&1 | head -150
+          echo
+          echo "=== ./android.sh --help (kalau ada) ==="
+          [ -f ./android.sh ] && bash ./android.sh --help 2>&1 | head -150 || echo "android.sh tidak ada di root"
+
+      - name: 5. Nama flag arsitektur dan profil Nix
+        run: |
+          set +e
+          cd "$HOME/fkn"
+          echo "=== grep flag disable-arm / disable-x86 ==="
+          grep -rn -- "disable-arm\|disable-x86\|disable-arch" --include="*.sh" . | head -40
+          echo
+          echo "=== profil Nix (android-r27d) ==="
+          ls -la flake.nix nix 2>&1 | head -20
+          grep -rn "android-r" --include="*.nix" . | head -20
+          echo
+          echo "=== nix-android.sh: baris awal ==="
+          head -60 nix-android.sh 2>&1
+
+      - name: 6. Konfigurasi FFmpeg di skrip Android
+        run: |
+          set +e
+          cd "$HOME/fkn"
+          echo "=== scripts/android/ffmpeg.sh: flag enable/disable ==="
+          grep -n -- "--enable-\|--disable-" scripts/android/ffmpeg.sh | head -120
+          echo
+          echo "=== CONFIGURE_POSTFIX ==="
+          grep -rn "CONFIGURE_POSTFIX" scripts | head -20
+          echo
+          echo "=== lisensi di skrip (gpl/lgpl) ==="
+          grep -n -i "gpl" scripts/android/ffmpeg.sh | head -40
+
+      - name: 7. Petunjuk 16 KB dan protokol ffkitsaf
+        run: |
+          set +e
+          cd "$HOME/fkn"
+          echo "=== max-page-size / 16384 / 16 KB ==="
+          grep -rn -i "max-page-size\|16384\|0x4000\|16kb\|16 kb\|page-size" . \
+            --include="*.sh" --include="*.mk" --include="*.gradle" --include="*.kts" \
+            --include="*.txt" --include="Android.mk" --include="Application.mk" | head -40
+          echo
+          echo "=== ffkitsaf ==="
+          grep -rln "ffkitsaf" . | head -20
+
+      - name: Selesai
+        run: echo "Recon selesai. Tarik log lengkap lewat 'gh run view --log' di Termux."
