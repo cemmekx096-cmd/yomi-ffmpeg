@@ -359,7 +359,7 @@ class MainActivity : Activity() {
     // ---------- ffprobe ----------
 
     private fun durationSec(path: String): Double? = try {
-        FFprobeKit.getMediaInformation(path).mediaInformation?.duration?.toString()?.toDoubleOrNull()
+        FFprobeKit.getMediaInformation(path).getMediaInformation()?.getDuration()?.toDoubleOrNull()
     } catch (t: Throwable) {
         null
     }
@@ -367,15 +367,15 @@ class MainActivity : Activity() {
     private fun mediaInfoText(path: String): String {
         val sb = StringBuilder()
         val session = FFprobeKit.getMediaInformation(path)
-        val info = session.mediaInformation
+        val info = session.getMediaInformation()
         sb.append("--- media info: $path\n")
         if (info == null) {
             sb.append("getMediaInformation mengembalikan null\n")
             return sb.toString()
         }
-        sb.append("durasi (detik): ${info.duration}\n")
-        info.streams?.forEach { s ->
-            sb.append("  stream #${s.index} tipe=${s.type} codec=${s.codec} tags=${s.tags}\n")
+        sb.append("durasi (detik): ${info.getDuration()}\n")
+        info.getStreams()?.forEach { s ->
+            sb.append("  stream #${s.getIndex()} tipe=${s.getType()} codec=${s.getCodec()} tags=${s.getTags()}\n")
         }
         return sb.toString()
     }
@@ -402,9 +402,9 @@ class MainActivity : Activity() {
                     args.toTypedArray(),
                     { session ->
                         try {
-                            val rc = session.returnCode
-                            val ok = ReturnCode.isSuccess(rc)
-                            val cancelled = ReturnCode.isCancel(rc)
+                            val rc = session.getReturnCode()
+                            val ok = rc != null && ReturnCode.isSuccess(rc)
+                            val cancelled = rc != null && ReturnCode.isCancel(rc)
                             log("=== Selesai: returnCode=$rc sukses=$ok batal=$cancelled ===")
                             if (!ok) {
                                 val exists = out.exists()
@@ -545,7 +545,7 @@ class MainActivity : Activity() {
             try {
                 for (a in listOf(listOf("-version"), listOf("-buildconf"))) {
                     val s = FFmpegKit.executeWithArguments(a.toTypedArray())
-                    log("=== ffmpeg ${a.joinToString(" ")} ===\n${s.output}")
+                    log("=== ffmpeg ${a.joinToString(" ")} ===\n${s.getOutput()}")
                 }
             } catch (t: Throwable) {
                 log("GAGAL memuat/menjalankan library: $t\n${t.stackTraceToString()}")
@@ -560,7 +560,7 @@ class MainActivity : Activity() {
             val all = StringBuilder()
             for (f in flags) {
                 val s = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", f))
-                val t = s.output.toString()
+                val t = s.getOutput().toString()
                 texts[f] = t
                 all.append("##### ").append(f).append('\n').append(t).append('\n')
             }
@@ -640,9 +640,10 @@ class MainActivity : Activity() {
             )
             for (s in steps) {
                 val sess = FFmpegKit.executeWithArguments(s.toTypedArray())
-                val ok = ReturnCode.isSuccess(sess.returnCode)
+                val sRc = sess.getReturnCode()
+                val ok = sRc != null && ReturnCode.isSuccess(sRc)
                 log("langkah -> ${s.last()} sukses=$ok")
-                if (!ok) log(sess.output.toString().takeLast(1500))
+                if (!ok) log(sess.getOutput().toString().takeLast(1500))
             }
             runOnUiThread { refreshFiles() }
         }
