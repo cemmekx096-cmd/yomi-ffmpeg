@@ -1,0 +1,105 @@
+name: Build APK uji FFmpegKitNext
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag GitHub Release yang berisi AAR"
+        required: true
+        default: "ffmpegkit-next-9.0.2-arm64-v8a"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.release_tag }}
+      APP: testapp
+    steps:
+      - name: 0. Checkout repo
+        uses: actions/checkout@v4
+
+      - name: 1. Unduh AAR dari release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$APP/app/libs"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.aar" --dir "$APP/app/libs"
+          ls -l "$APP/app/libs"
+
+      - name: 2. Periksa isi AAR (NEEDED dan API)
+        run: |
+          set +e
+          AAR="$(ls $APP/app/libs/*.aar | head -1)"
+          rm -rf /tmp/aarx; mkdir -p /tmp/aarx
+          unzip -q "$AAR" -d /tmp/aarx
+          echo "=== NEEDED libffmpegkit.so ==="
+          readelf -d /tmp/aarx/jni/arm64-v8a/libffmpegkit.so | grep -E "NEEDED|SONAME"
+          echo "=== NEEDED semua .so (unik) ==="
+          for f in /tmp/aarx/jni/arm64-v8a/*.so; do readelf -d "$f" | grep NEEDED; done | sort | uniq -c | sort -nr
+          echo "=== kelas di classes.jar ==="
+          unzip -l /tmp/aarx/classes.jar | awk '{print $4}' | grep "\.class$" | head -80
+          echo "=== API ringkas (javap) ==="
+          for c in FFmpegKit FFprobeKit ReturnCode Statistics MediaInformation StreamInformation Log FFmpegSession; do
+            echo "--- $c"
+            javap -cp /tmp/aarx/classes.jar "com.arthenica.ffmpegkit.$c" 2>&1 | head -60
+          done
+
+      - name: 3. Tambah libc++_shared.so bila dibutuhkan
+        run: |
+          set +e
+          NEED=0
+          for f in /tmp/aarx/jni/arm64-v8a/*.so; do
+            if readelf -d "$f" | grep -q "NEEDED.*libc++_shared.so"; then
+              NEED=1; echo "libc++_shared.so dibutuhkan oleh $f"
+            fi
+          done
+          echo "NEED=$NEED"
+          if [ "$NEED" = "1" ]; then
+            LIB="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+            ls -l "$LIB"
+            mkdir -p "$APP/app/src/main/jniLibs/arm64-v8a"
+            cp "$LIB" "$APP/app/src/main/jniLibs/arm64-v8a/"
+            echo "=== alignment libc++_shared.so ==="
+            readelf -lW "$LIB" | grep LOAD
+          fi
+
+      - name: 4. Siapkan SDK dan Gradle 8.9
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | sudo -E "$SDKM" --licenses > /dev/null || true
+          sudo -E "$SDKM" "platforms;android-34" "build-tools;34.0.0" "build-tools;35.0.0"
+          curl -sSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
+          mkdir -p "$HOME/gradle"
+          unzip -q /tmp/gradle.zip -d "$HOME/gradle"
+          "$HOME/gradle/gradle-8.9/bin/gradle" --version
+
+      - name: 5. Build APK debug
+        run: |
+          cd "$APP"
+          "$HOME/gradle/gradle-8.9/bin/gradle" --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs=-Xmx3g :app:assembleDebug 2>&1 | tee /home/runner/gradle.log
+
+      - name: 6. Kumpulkan APK dan periksa
+        run: |
+          mkdir -p /home/runner/out
+          APK="$(find "$APP" -name 'app-debug.apk' | head -1)"
+          echo "APK=$APK"
+          test -n "$APK"
+          cp "$APK" /home/runner/out/yomi-ffmpeg-test.apk
+          ls -l /home/runner/out
+          echo "=== lib di dalam APK ==="
+          unzip -lv /home/runner/out/yomi-ffmpeg-test.apk | grep -E "lib/" || true
+          echo "=== zipalign 16 KB ==="
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 /home/runner/out/yomi-ffmpeg-test.apk | grep -E "\.so|Verification" || true
+
+      - name: 7. Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: testapk
+          path: /home/runner/out
+          if-no-files-found: error
