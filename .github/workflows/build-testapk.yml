@@ -73,12 +73,15 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | sudo -E "$SDKM" --licenses > /dev/null || true
           sudo -E "$SDKM" "platforms;android-34" "build-tools;34.0.0" "build-tools;35.0.0"
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.config" "$HOME/.android" 2>/dev/null || true
+          mkdir -p "$HOME/.android"
           curl -sSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
           mkdir -p "$HOME/gradle"
           unzip -q /tmp/gradle.zip -d "$HOME/gradle"
           "$HOME/gradle/gradle-8.9/bin/gradle" --version
 
       - name: 5. Build APK debug
+        shell: bash
         run: |
           cd "$APP"
           "$HOME/gradle/gradle-8.9/bin/gradle" --no-daemon --stacktrace \
