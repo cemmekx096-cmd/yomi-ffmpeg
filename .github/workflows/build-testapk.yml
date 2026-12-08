@@ -19,6 +19,7 @@ jobs:
     env:
       TAG: ${{ inputs.release_tag }}
       APP: testapp
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - name: 0. Checkout repo
         uses: actions/checkout@v4
@@ -37,38 +38,15 @@ jobs:
           AAR="$(ls $APP/app/libs/*.aar | head -1)"
           rm -rf /tmp/aarx; mkdir -p /tmp/aarx
           unzip -q "$AAR" -d /tmp/aarx
-          echo "=== NEEDED libffmpegkit.so ==="
-          readelf -d /tmp/aarx/jni/arm64-v8a/libffmpegkit.so | grep -E "NEEDED|SONAME"
           echo "=== NEEDED semua .so (unik) ==="
           for f in /tmp/aarx/jni/arm64-v8a/*.so; do readelf -d "$f" | grep NEEDED; done | sort | uniq -c | sort -nr
-          echo "=== kelas di classes.jar ==="
-          unzip -l /tmp/aarx/classes.jar | awk '{print $4}' | grep "\.class$" | head -80
           echo "=== API ringkas (javap) ==="
           for c in FFmpegKit FFprobeKit ReturnCode Statistics MediaInformation StreamInformation Log FFmpegSession; do
             echo "--- $c"
             javap -cp /tmp/aarx/classes.jar "com.arthenica.ffmpegkit.$c" 2>&1 | head -60
           done
 
-      - name: 3. Tambah libc++_shared.so bila dibutuhkan
-        run: |
-          set +e
-          NEED=0
-          for f in /tmp/aarx/jni/arm64-v8a/*.so; do
-            if readelf -d "$f" | grep -q "NEEDED.*libc++_shared.so"; then
-              NEED=1; echo "libc++_shared.so dibutuhkan oleh $f"
-            fi
-          done
-          echo "NEED=$NEED"
-          if [ "$NEED" = "1" ]; then
-            LIB="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
-            ls -l "$LIB"
-            mkdir -p "$APP/app/src/main/jniLibs/arm64-v8a"
-            cp "$LIB" "$APP/app/src/main/jniLibs/arm64-v8a/"
-            echo "=== alignment libc++_shared.so ==="
-            readelf -lW "$LIB" | grep LOAD
-          fi
-
-      - name: 4. Siapkan SDK dan Gradle 8.9
+      - name: 3. Siapkan SDK dan Gradle 8.9
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | sudo -E "$SDKM" --licenses > /dev/null || true
@@ -80,10 +58,17 @@ jobs:
           unzip -q /tmp/gradle.zip -d "$HOME/gradle"
           "$HOME/gradle/gradle-8.9/bin/gradle" --version
 
+      - name: 4. Pulihkan debug keystore (tanda tangan stabil)
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.android/debug.keystore
+          key: debug-keystore-v1
+
       - name: 5. Build APK debug
         shell: bash
         run: |
           cd "$APP"
+          ls -l /home/runner/.android/ || true
           "$HOME/gradle/gradle-8.9/bin/gradle" --no-daemon --stacktrace \
             -Dorg.gradle.jvmargs=-Xmx3g :app:assembleDebug 2>&1 | tee /home/runner/gradle.log
 
@@ -95,6 +80,8 @@ jobs:
           test -n "$APK"
           cp "$APK" /home/runner/out/yomi-ffmpeg-test.apk
           ls -l /home/runner/out
+          echo "=== keystore ==="
+          ls -l /home/runner/.android/debug.keystore || true
           echo "=== lib di dalam APK ==="
           unzip -lv /home/runner/out/yomi-ffmpeg-test.apk | grep -E "lib/" || true
           echo "=== zipalign 16 KB ==="
